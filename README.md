@@ -6,6 +6,10 @@
 Проверено на Fedora 45 (Wayland), должно работать на любом дистрибутиве с Flatpak:
 CachyOS/Arch, Ubuntu, Debian и т.д.
 
+![iikoOffice в Bottles](docs/screenshot-main.png)
+
+![Диалог входа](docs/screenshot-login.png)
+
 ## Что умеет
 
 Самый простой путь — интерактивное меню:

@@ -8,8 +8,6 @@ CachyOS/Arch, Ubuntu, Debian и т.д.
 
 ![iikoOffice в Bottles](docs/screenshot-main.png)
 
-![Диалог входа](docs/screenshot-login.png)
-
 ![Бутылки в Bottles](docs/screenshot-bottles.png)
 
 ## Что умеет

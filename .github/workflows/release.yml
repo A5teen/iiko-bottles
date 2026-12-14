@@ -25,7 +25,7 @@ jobs:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Релиз $TAG уже существует"
+            gh release edit "$TAG" --title "$TAG" --notes-file .github/release-notes.md
           else
-            gh release create "$TAG" --title "$TAG" --generate-notes
+            gh release create "$TAG" --title "$TAG" --notes-file .github/release-notes.md
           fi

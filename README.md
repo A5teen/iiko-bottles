@@ -10,6 +10,8 @@ CachyOS/Arch, Ubuntu, Debian и т.д.
 
 ![Диалог входа](docs/screenshot-login.png)
 
+![Бутылки в Bottles](docs/screenshot-bottles.png)
+
 ## Что умеет
 
 Самый простой путь — интерактивное меню:

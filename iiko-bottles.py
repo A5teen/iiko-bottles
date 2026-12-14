@@ -33,7 +33,7 @@ import urllib.request
 
 # --------------------------------------------------------------------------
 
-TEMPLATE = "iiko"
+BOTTLE_PREFIX = "iiko-"
 BOTTLES_APP = "com.usebottles.bottles"
 BOTTLES_DATA = os.path.expanduser(
     "~/.var/app/com.usebottles.bottles/data/bottles")
@@ -84,11 +84,36 @@ def need_tools() -> None:
               "увидеть его не сразу")
 
 
-def bottle_name(version: str) -> str:
-    m = re.match(r"(\d+)\.(\d+)", version)
-    if not m:
-        die(f"Не понял номер версии: {version!r}. Нужен вид 9.4 или 9.4.1234.0")
-    return f"iiko{m.group(1)}{m.group(2)}"
+def bottle_for(version: str, installer: str) -> str:
+    """Имя бутылки = iiko-<полная версия>: iiko-9.5.9053."""
+    return BOTTLE_PREFIX + full_version(version, installer)
+
+
+def iiko_bottles() -> list[str]:
+    return [b for b in list_bottles() if b.startswith(BOTTLE_PREFIX)]
+
+
+def version_of(bottle: str) -> str:
+    return bottle[len(BOTTLE_PREFIX):] if bottle.startswith(BOTTLE_PREFIX) else bottle
+
+
+def source_bottle() -> str:
+    """Любая существующая бутылка с .NET — из неё клонируем новую версию."""
+    for b in iiko_bottles():
+        if dotnet_installed(b):
+            return b
+    die("Нет готовой бутылки iiko с .NET. Сначала: "
+        "iiko-bottles.py bootstrap --version <версия> --installer <файл>")
+
+
+def find_bottle_by_version(version: str) -> str:
+    matches = [b for b in iiko_bottles() if version_of(b).startswith(version)]
+    if not matches:
+        die(f"Бутылки с версией {version!r} нет. Список: iiko-bottles.py list")
+    if len(matches) > 1:
+        die("Подходит несколько бутылок: " + ", ".join(matches) +
+            ". Укажите точнее через --bottle.")
+    return matches[0]
 
 
 def installer_version(path: str) -> str | None:
@@ -360,11 +385,10 @@ def add_program_entry(bottle: str) -> None:
 
 
 def launcher_path(bottle: str) -> str:
-    slug = "iiko-office.desktop" if bottle == TEMPLATE else f"iiko-office-{bottle[4:]}.desktop"
-    return os.path.join(LAUNCHERS, slug)
+    return os.path.join(LAUNCHERS, f"iiko-office-{version_of(bottle)}.desktop")
 
 
-def make_launcher(bottle: str, version: str, template: bool) -> str:
+def make_launcher(bottle: str, version: str) -> str:
     step("Создаю ярлык в меню")
     os.makedirs(LAUNCHERS, exist_ok=True)
     path = launcher_path(bottle)
@@ -434,22 +458,24 @@ def cmd_bootstrap(args) -> None:
     verify_installer(installer)
 
     ensure_bottles()
-    if TEMPLATE in list_bottles():
-        die(f"Бутылка {TEMPLATE!r} уже есть. Для новой версии используйте команду add.")
+    if iiko_bottles():
+        die("Уже есть бутылки: " + ", ".join(iiko_bottles()) +
+            ". Для новой версии используйте команду add.")
 
     ensure_space(4 * 1024 ** 3, "новая бутылка с .NET и файлами iikoOffice")
 
-    create_bottle(TEMPLATE)
-    install_dotnet(TEMPLATE)
-    extract_app(installer, TEMPLATE)
-    cleanup_ndp(TEMPLATE)
-    add_program_entry(TEMPLATE)
-    label = full_version(args.version, installer)
-    make_launcher(TEMPLATE, label, template=True)
+    target = bottle_for(args.version, installer)
+    label = version_of(target)
+    create_bottle(target)
+    install_dotnet(target)
+    extract_app(installer, target)
+    cleanup_ndp(target)
+    add_program_entry(target)
+    make_launcher(target, label)
 
     print("\nГотово. Запуск: iikoOffice ↔ ярлык в меню, либо")
-    print(f"  flatpak run --command=bottles-cli {BOTTLES_APP} run -b {TEMPLATE} -p iikoOffice")
-    print("\nЕщё версии: ./iiko-bottles.py add --version 9.5 --installer <файл>")
+    print(f"  flatpak run --command=bottles-cli {BOTTLES_APP} run -b {target} -p iikoOffice")
+    print("\nЕщё версии: ./iiko-bottles.py add --version <версия> --installer <файл>")
 
 
 def cmd_add(args) -> None:
@@ -459,33 +485,31 @@ def cmd_add(args) -> None:
     verify_installer(installer)
 
     ensure_bottles()
-    if TEMPLATE not in list_bottles():
-        die(f"Нет эталонной бутылки {TEMPLATE!r}. Сначала: "
-            "iiko-bottles.py bootstrap --version 9.6 --installer <файл>")
-
-    target = bottle_name(args.version)
+    source = source_bottle()
+    target = bottle_for(args.version, installer)
     if os.path.exists(prefix_of(target)):
         die(f"Бутылка {target!r} уже существует. Удалите её: "
-            f"iiko-bottles.py remove --version {args.version}")
+            f"iiko-bottles.py remove --bottle {target}")
 
-    ensure_not_running(TEMPLATE)
-    ensure_space(dir_size(prefix_of(TEMPLATE)) + 512 * 1024 ** 2, "копия бутылки")
+    ensure_not_running(source)
+    ensure_space(dir_size(prefix_of(source)) + 512 * 1024 ** 2, "копия бутылки")
 
-    step(f"Клонирую {TEMPLATE!r} -> {target!r}")
-    shutil.copytree(prefix_of(TEMPLATE), prefix_of(target), symlinks=True)
+    step(f"Клонирую {source!r} -> {target!r}")
+    shutil.copytree(prefix_of(source), prefix_of(target), symlinks=True)
     cfg = os.path.join(prefix_of(target), "bottle.yml")
     with open(cfg, encoding="utf-8") as f:
         text = f.read()
     text = re.sub(r"^Name: .*$", f"Name: {target}", text, flags=re.M)
     text = re.sub(r"^Path: .*$", f"Path: {target}", text, flags=re.M)
+    # в bottle.yml у программ хранится абсолютный путь к папке бутылки
+    text = text.replace(prefix_of(source), prefix_of(target))
     with open(cfg, "w", encoding="utf-8") as f:
         f.write(text)
     ok(f"готово: {prefix_of(target)}")
     cleanup_ndp(target)
 
     extract_app(installer, target)
-    label = full_version(args.version, installer)
-    make_launcher(target, label, template=False)
+    make_launcher(target, version_of(target))
 
     print("\nГотово. Запуск:")
     print(f"  flatpak run --command=bottles-cli {BOTTLES_APP} run -b {target} -p iikoOffice")
@@ -497,20 +521,24 @@ def cmd_list(args) -> None:
         print("Бутылок нет.")
         return
     for b in bottles:
-        print(f"- {b}  ({'эталон' if b == TEMPLATE else 'версия'})")
+        suffix = f"  (iiko {version_of(b)})" if b.startswith(BOTTLE_PREFIX) else ""
+        print(f"- {b}{suffix}")
 
 
 def cmd_remove(args) -> None:
-    target = args.bottle or bottle_name(args.version)
-    if target not in list_bottles():
-        die(f"Бутылки {target!r} нет. Список: iiko-bottles.py list")
+    if args.bottle:
+        target = args.bottle
+        if target not in list_bottles():
+            die(f"Бутылки {target!r} нет. Список: iiko-bottles.py list")
+    else:
+        target = find_bottle_by_version(args.version)
     ensure_not_running(target)
 
-    if target == TEMPLATE:
-        print(f"\n    Внимание: {target!r} — эталонная бутылка. После удаления "
-              "команда add работать не будет, пока не сделаете bootstrap заново.")
-
     if not args.yes:
+        rest = [b for b in iiko_bottles() if b != target]
+        if not rest:
+            print("\n    Внимание: это последняя бутылка. После удаления add "
+                  "работать не будет, пока не сделаете bootstrap заново.")
         ans = input(f"Удалить бутылку {target!r} ({prefix_of(target)}) и её ярлык? [y/N] ")
         if ans.strip().lower() not in ("y", "yes", "д", "да"):
             print("Отменено.")
@@ -524,6 +552,13 @@ def cmd_remove(args) -> None:
         os.remove(desktop)
         run(["update-desktop-database", LAUNCHERS])
         ok(f"ярлык удалён: {desktop}")
+    elif target.startswith(BOTTLE_PREFIX):
+        # старый ярлык по короткому имени, если остался от прошлых версий
+        old = os.path.join(LAUNCHERS, f"iiko-office-{version_of(target)[:3].replace('.', '')}.desktop")
+        if os.path.exists(old):
+            os.remove(old)
+            run(["update-desktop-database", LAUNCHERS])
+            ok(f"старый ярлык удалён: {old}")
 
 
 def verify_installer(path: str) -> None:
@@ -545,7 +580,7 @@ def main() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("bootstrap", help="поставить всё с нуля (эталонная бутылка)")
+    p = sub.add_parser("bootstrap", help="поставить всё с нуля")
     p.add_argument("--version", required=True)
     p.add_argument("--installer", required=True)
     p.set_defaults(func=cmd_bootstrap)

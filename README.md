@@ -9,11 +9,11 @@ CachyOS/Arch, Ubuntu, Debian и т.д.
 ## Что умеет
 
 ```bash
-# 1. Поставить всё с нуля: Bottles, эталонная бутылка, .NET 4.8, iikoOffice
+# 1. Поставить всё с нуля: Bottles, бутылка, .NET 4.8, iikoOffice
 ./iiko-bottles.py bootstrap --version 9.6 \
     --installer ~/Загрузки/iiko_9.6.7053.0_RMS_BackOffice.exe
 
-# 2. Добавить ещё одну версию (клонирует эталонную бутылку, ~5 минут)
+# 2. Добавить ещё одну версию (клонирует готовую бутылку, ~5 минут)
 ./iiko-bottles.py add --version 9.5 \
     --installer ~/Загрузки/iiko_9.5.9053.0_RMS_BackOffice.exe
 
@@ -24,21 +24,19 @@ CachyOS/Arch, Ubuntu, Debian и т.д.
 ./iiko-bottles.py remove --version 9.5
 ```
 
-После этого iikoOffice появляется в меню приложений (`iikoOffice 9.6`, `iikoOffice 9.5`).
+После этого iikoOffice появляется в меню приложений
+(`iikoOffice 9.6.7053`, `iikoOffice 9.5.9053`).
 
 Запуск из терминала:
 
 ```bash
-flatpak run --command=bottles-cli com.usebottles.bottles run -b iiko   -p iikoOffice
-flatpak run --command=bottles-cli com.usebottles.bottles run -b iiko95 -p iikoOffice
+flatpak run --command=bottles-cli com.usebottles.bottles run -b iiko-9.6.7053 -p iikoOffice
+flatpak run --command=bottles-cli com.usebottles.bottles run -b iiko-9.5.9053 -p iikoOffice
 ```
 
-Имя бутылки берётся из версии: `9.6` → `iiko96`, `9.5` → `iiko95`. Эталонная бутылка
-всегда называется `iiko`.
-
-Название ярлыка берётся из полной версии в имени установщика:
-`iiko_9.5.9053.0_RMS_BackOffice.exe` → `iikoOffice 9.5.9053`. Полную версию можно
-передать и явно: `--version 9.5.9053`.
+Имя бутылки и название ярлыка берутся из **полной версии** в имени установщика:
+`iiko_9.5.9053.0_RMS_BackOffice.exe` → бутылка `iiko-9.5.9053`, ярлык
+`iikoOffice 9.5.9053`. Полную версию можно передать и явно: `--version 9.5.9053`.
 
 ## Требования
 
@@ -75,8 +73,8 @@ Microsoft POS for .NET, которому нужен `InstallUtil` из .NET Fram
 4. распаковывает файлы iikoOffice в `C:\Program Files\iiko\BackOffice`;
 5. добавляет ярлык.
 
-Для новых версий бутылка не создаётся заново: клонируется эталонная `iiko`,
-в которой уже стоит .NET, и подменяются только файлы приложения.
+Для новых версий бутылка не создаётся заново: клонируется любая готовая
+бутылка `iiko-*` (в ней уже стоит .NET) и подменяются только файлы приложения.
 
 ## Ограничения
 

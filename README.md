@@ -6,9 +6,9 @@
 Проверено на Fedora 45 (Wayland), должно работать на любом дистрибутиве с Flatpak:
 CachyOS/Arch, Ubuntu, Debian и т.д.
 
-![iikoOffice в Bottles](docs/screenshot-main.png)
-
 ![Бутылки в Bottles](docs/screenshot-bottles.png)
+
+![iikoOffice в Bottles](docs/screenshot-main.png)
 
 ## Что умеет
 

@@ -1,0 +1,463 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+iikoOffice в Bottles под Linux.
+
+Две команды:
+
+  bootstrap  — с нуля: ставит Bottles (Flatpak), создаёт эталонную бутылку,
+               кладёт .NET Framework 4.8 и распаковывает iikoOffice.
+
+  add        — ещё одна версия: клонирует эталонную бутылку (там уже .NET),
+               распаковывает в неё файлы новой версии и создаёт ярлык.
+
+Пример:
+  ./iiko-bottles.py bootstrap --version 9.6 --installer ~/Загрузки/iiko_9.6.7053.0_RMS_BackOffice.exe
+  ./iiko-bottles.py add       --version 9.5 --installer ~/Загрузки/iiko_9.5.9053.0_RMS_BackOffice.exe
+  ./iiko-bottles.py list
+
+Установщики iikoOffice в репозиторий не входят: их нужно скачать самому
+(партнёрский портал iiko / поставщик).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+# --------------------------------------------------------------------------
+
+TEMPLATE = "iiko"
+BOTTLES_APP = "com.usebottles.bottles"
+BOTTLES_DATA = os.path.expanduser(
+    "~/.var/app/com.usebottles.bottles/data/bottles")
+BOTTLE_DIR = os.path.join(BOTTLES_DATA, "bottles")
+RUNNERS_DIR = os.path.join(BOTTLES_DATA, "runners")
+APP_REL = os.path.join("drive_c", "Program Files", "iiko", "BackOffice")
+LAUNCHERS = os.path.expanduser("~/.local/share/applications")
+CACHE_DIR = os.path.expanduser("~/.local/share/iiko-wine/installers")
+
+NDP48_URL = "https://go.microsoft.com/fwlink/?linkid=2088631"
+NDP48_FILE = "ndp48-x86-x64-allos.exe"
+
+MIN_PART = 50 * 1024 * 1024   # мелкие части установщика не проверяем
+DOTNET_MARKER = os.path.join(
+    "windows", "Microsoft.NET", "Framework64", "v4.0.30319", "mscorlib.dll")
+
+
+# --------------------------------------------------------------------------
+# утилиты
+
+def die(msg: str) -> None:
+    print(f"\n[ОШИБКА] {msg}")
+    sys.exit(1)
+
+
+def step(msg: str) -> None:
+    print(f"\n==> {msg}")
+
+
+def ok(msg: str) -> None:
+    print(f"    {msg}")
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def need_tools() -> None:
+    missing = [t for t in ("flatpak", "7z", "python3") if not shutil.which(t)]
+    if missing:
+        die("Не хватает программ: " + ", ".join(missing) + "\n"
+            "  Fedora:  sudo dnf install flatpak 7zip python3 desktop-file-utils\n"
+            "  Arch:    sudo pacman -S flatpak 7zip python desktop-file-utils\n"
+            "  Debian:  sudo apt install flatpak p7zip-full python3 desktop-file-utils")
+
+
+def bottle_name(version: str) -> str:
+    m = re.match(r"(\d+)\.(\d+)", version)
+    if not m:
+        die(f"Не понял номер версии: {version!r}. Нужен вид 9.4 или 9.4.1234.0")
+    return f"iiko{m.group(1)}{m.group(2)}"
+
+
+def prefix_of(bottle: str) -> str:
+    return os.path.join(BOTTLE_DIR, bottle)
+
+
+# --------------------------------------------------------------------------
+# Flatpak / Bottles
+
+def ensure_bottles() -> None:
+    step("Проверяю Bottles")
+    apps = run(["flatpak", "list", "--app"]).stdout
+    if BOTTLES_APP not in apps:
+        print("    Bottles не установлен — ставлю из Flathub (10–15 минут)...")
+        run(["flatpak", "remote-add", "--user", "--if-not-exists", "flathub",
+             "https://dl.flathub.org/repo/flathub.flatpakrepo"], check=False)
+        r = run(["flatpak", "install", "--user", "-y", "--noninteractive",
+                 "flathub", BOTTLES_APP])
+        if r.returncode != 0:
+            die("Не удалось поставить Bottles:\n" + (r.stderr or r.stdout).strip())
+    # Bottles должен видеть домашнюю папку (установщики, файлы приложения)
+    run(["flatpak", "override", "--user", "--filesystem=home", BOTTLES_APP])
+    ok("Bottles на месте")
+
+
+def bottles_cli(*args) -> subprocess.CompletedProcess:
+    return run(["flatpak", "run", "--command=bottles-cli", BOTTLES_APP, *args])
+
+
+def list_bottles() -> list[str]:
+    out = bottles_cli("list", "bottles").stdout
+    return re.findall(r"^-\s+(\S+)\s*$", out, re.M)
+
+
+def create_bottle(name: str) -> None:
+    step(f"Создаю бутылку {name!r} (несколько минут, первый раз дольше)")
+    r = bottles_cli("new", "--bottle-name", name,
+                    "--environment", "application", "--arch", "win64")
+    if r.returncode != 0 or name not in list_bottles():
+        die("Не удалось создать бутылку:\n" + (r.stderr or r.stdout).strip())
+    ok("бутылка создана")
+
+
+def runner_bin() -> str:
+    if not os.path.isdir(RUNNERS_DIR):
+        die("Нет раннеров Wine — бутылка ещё не создавалась?")
+    for d in sorted(os.listdir(RUNNERS_DIR), reverse=True):
+        b = os.path.join(RUNNERS_DIR, d, "bin")
+        if os.path.exists(os.path.join(b, "wine")):
+            return b
+    die("Не нашёл бинарник wine в раннерах Bottles")
+
+
+def wine_shell(bottle: str, script: str, timeout: int | None = None) -> subprocess.CompletedProcess:
+    """Выполнить shell-скрипт внутри Wine-окружения бутылки (через flatpak)."""
+    prefix = prefix_of(bottle)
+    prelude = (
+        f"export WINEPREFIX={shell_quote(prefix)}\n"
+        f"export PATH={shell_quote(runner_bin())}:$PATH\n"
+        f"export WINEDEBUG=-all\n"
+        f'cd "$WINEPREFIX/drive_c"\n'
+    )
+    cmd = ["flatpak", "run", "--command=sh", BOTTLES_APP, "-c", prelude + script]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def shell_quote(s: str) -> str:
+    return "'" + s.replace("'", "'\"'\"'") + "'"
+
+
+# --------------------------------------------------------------------------
+# .NET Framework 4.8
+
+def dotnet_installed(bottle: str) -> bool:
+    return os.path.exists(os.path.join(prefix_of(bottle), "drive_c", DOTNET_MARKER))
+
+
+def ensure_ndp48() -> str:
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    path = os.path.join(CACHE_DIR, NDP48_FILE)
+    if os.path.isfile(path) and os.path.getsize(path) > 100_000_000:
+        ok(f".NET 4.8 уже в кэше: {path}")
+        return path
+    print(f"    качаю .NET 4.8 (~116 МБ) в {path}")
+    tmp = path + ".part"
+    with urllib.request.urlopen(NDP48_URL, timeout=120) as r, open(tmp, "wb") as f:
+        shutil.copyfileobj(r, f, 1024 * 1024)
+    shutil.move(tmp, path)
+    ok("скачано")
+    return path
+
+
+def install_dotnet(bottle: str) -> None:
+    step("Ставлю .NET Framework 4.8")
+    if dotnet_installed(bottle):
+        ok("уже установлен")
+        return
+
+    exe = ensure_ndp48()
+    dst = os.path.join(prefix_of(bottle), "drive_c", "ndp48.exe")
+    shutil.copy2(exe, dst)
+
+    for attempt in (1, 2):
+        print(f"    тихая установка, попытка {attempt} (5–10 минут)...")
+        try:
+            wine_shell(bottle, 'wine C:\\ndp48.exe /q /norestart\nwineserver -w\n',
+                       timeout=1800)
+        except subprocess.TimeoutExpired:
+            pass
+        if dotnet_installed(bottle):
+            ok(".NET 4.8 установлен")
+            return
+
+    # Тихая установка не сработала — запускаем с окном.
+    print("\n    Тихий режим не сработал. Сейчас откроется окно установщика .NET 4.8.")  # noqa: E501
+    print("    Нажмите «Установить» и дождитесь окончания (5–10 минут), окно закроется само.")
+    try:
+        wine_shell(bottle, 'wine C:\\ndp48.exe\nwineserver -w\n', timeout=3600)
+    except subprocess.TimeoutExpired:
+        pass
+    if not dotnet_installed(bottle):
+        die(".NET 4.8 не установился. Попробуйте вручную: "
+            f"flatpak run --command=bottles-cli {BOTTLES_APP} run -b {bottle} -e 'C:\\ndp48.exe'")
+    ok(".NET 4.8 установлен")
+
+
+# --------------------------------------------------------------------------
+# разбор установщика iikoOffice
+
+def find_cab_offsets(path: str) -> list[int]:
+    offsets, chunk, tail, pos = [], 8 * 1024 * 1024, b"", 0
+    with open(path, "rb") as f:
+        while True:
+            data = f.read(chunk)
+            if not data:
+                break
+            buf = tail + data
+            base = pos - len(tail)
+            start = 0
+            while True:
+                i = buf.find(b"MSCF", start)
+                if i < 0:
+                    break
+                offsets.append(base + i)
+                start = i + 1
+            tail = buf[-3:]
+            pos += len(data)
+    return offsets
+
+
+def list_members(cab: str) -> list[tuple[int, str]]:
+    out = run(["7z", "l", "-slt", cab]).stdout
+    items, cur = [], {}
+    for line in out.splitlines() + [""]:
+        if not line.strip():
+            p = cur.get("Path")
+            if p and cur.get("Folder", "-") != "+":
+                try:
+                    size = int(cur.get("Size", "0") or 0)
+                except ValueError:
+                    size = 0
+                items.append((size, p))
+            cur = {}
+            continue
+        if " = " in line:
+            k, v = line.split(" = ", 1)
+            cur[k.strip()] = v.strip()
+    return items
+
+
+def carve(src: str, offset: int, dest: str) -> None:
+    with open(src, "rb") as s, open(dest, "wb") as d:
+        s.seek(offset)
+        shutil.copyfileobj(s, d, 1024 * 1024)
+
+
+def find_payload(installer: str, workdir: str) -> str:
+    step("Ищу контейнер с полезной нагрузкой установщика")
+    offsets = find_cab_offsets(installer)
+    if not offsets:
+        die("В установщике не найдено CAB-контейнеров.")
+    ok(f"контейнеров: {len(offsets)}")
+    for off in offsets[1:]:
+        probe = os.path.join(workdir, "probe.cab")
+        carve(installer, off, probe)
+        names = {n for _, n in list_members(probe)}
+        if "a0" in names and len(names) >= 5:
+            ok(f"подходит контейнер по смещению {off} ({len(names)} частей)")
+            payload = os.path.join(workdir, "payload.cab")
+            os.replace(probe, payload)
+            return payload
+    die("Не нашёл контейнер с частями a0..aN. Возможно, установщик устроен иначе.")
+
+
+def find_app_part(payload: str, workdir: str) -> str:
+    step("Ищу часть с файлами iikoOffice (BackOffice.exe)")
+    parts = [(s, n) for s, n in list_members(payload) if s >= MIN_PART]
+    if not parts:
+        die("В контейнере нет крупных частей — структура установщика изменилась.")
+    parts.sort(reverse=True)
+    for size, name in parts:
+        print(f"    проверяю {name} ({size // (1024 * 1024)} МБ)...")
+        part = os.path.join(workdir, name)
+        run(["7z", "e", "-y", f"-o{workdir}", payload, name])
+        if not os.path.exists(part):
+            continue
+        probe = os.path.join(workdir, name + "_probe")
+        run(["7z", "x", "-y", f"-o{probe}", part])
+        if os.path.exists(os.path.join(probe, "BackOffice.exe")):
+            ok(f"подходит: {name}")
+            shutil.rmtree(probe, ignore_errors=True)
+            return part
+        shutil.rmtree(probe, ignore_errors=True)
+        os.remove(part)
+    die("Ни в одной части не нашёлся BackOffice.exe.")
+
+
+def extract_app(installer: str, bottle: str) -> None:
+    step("Распаковываю файлы приложения")
+    work = tempfile.mkdtemp(prefix="iiko-payload-")
+    try:
+        payload = find_payload(installer, work)
+        part = find_app_part(payload, work)
+
+        dest = os.path.join(prefix_of(bottle), APP_REL)
+        shutil.rmtree(dest, ignore_errors=True)
+        os.makedirs(dest, exist_ok=True)
+        run(["7z", "x", "-y", f"-o{dest}", part])
+        if not os.path.exists(os.path.join(dest, "BackOffice.exe")):
+            die("После распаковки нет BackOffice.exe.")
+        files = sum(len(fs) for _, _, fs in os.walk(dest))
+        ok(f"файлов: {files}")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------
+# ярлыки и программы
+
+def add_program_entry(bottle: str) -> None:
+    step("Добавляю программу в бутылку")
+    out = bottles_cli("programs", "-b", bottle).stdout
+    if "iikoOffice" in out:
+        ok("уже есть")
+        return
+    r = bottles_cli("add", "-b", bottle, "-n", "iikoOffice",
+                    "-p", r"C:\Program Files\iiko\BackOffice\BackOffice.exe")
+    if r.returncode != 0:
+        die("Не удалось добавить программу:\n" + (r.stderr or r.stdout).strip())
+    ok("добавлена")
+
+
+def make_launcher(bottle: str, version: str, template: bool) -> str:
+    step("Создаю ярлык в меню")
+    os.makedirs(LAUNCHERS, exist_ok=True)
+    slug = "iiko-office.desktop" if template else f"iiko-office-{bottle[4:]}.desktop"
+    path = os.path.join(LAUNCHERS, slug)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            f"Name=iikoOffice {version}\n"
+            f"Comment=Бэк-офис iiko {version} в Wine (Bottles, бутылка {bottle})\n"
+            "Exec=/usr/bin/flatpak run --command=bottles-cli "
+            f"{BOTTLES_APP} run -b {bottle} -p iikoOffice\n"
+            "Icon=com.usebottles.bottles\n"
+            "Terminal=false\n"
+            "Categories=Office;\n"
+            "StartupNotify=false\n"
+        )
+    run(["update-desktop-database", LAUNCHERS])
+    ok(path)
+    return path
+
+
+# --------------------------------------------------------------------------
+# команды
+
+def cmd_bootstrap(args) -> None:
+    installer = os.path.expanduser(args.installer)
+    if not os.path.isfile(installer):
+        die(f"Установщик не найден: {installer}")
+    verify_installer(installer)
+
+    ensure_bottles()
+    if TEMPLATE in list_bottles():
+        die(f"Бутылка {TEMPLATE!r} уже есть. Для новой версии используйте команду add.")
+
+    create_bottle(TEMPLATE)
+    install_dotnet(TEMPLATE)
+    extract_app(installer, TEMPLATE)
+    add_program_entry(TEMPLATE)
+    make_launcher(TEMPLATE, args.version, template=True)
+
+    print("\nГотово. Запуск: iikoOffice ↔ ярлык в меню, либо")
+    print(f"  flatpak run --command=bottles-cli {BOTTLES_APP} run -b {TEMPLATE} -p iikoOffice")
+    print("\nЕщё версии: ./iiko-bottles.py add --version 9.5 --installer <файл>")
+
+
+def cmd_add(args) -> None:
+    installer = os.path.expanduser(args.installer)
+    if not os.path.isfile(installer):
+        die(f"Установщик не найден: {installer}")
+    verify_installer(installer)
+
+    ensure_bottles()
+    if TEMPLATE not in list_bottles():
+        die(f"Нет эталонной бутылки {TEMPLATE!r}. Сначала: "
+            "iiko-bottles.py bootstrap --version 9.6 --installer <файл>")
+
+    target = bottle_name(args.version)
+    if os.path.exists(prefix_of(target)):
+        die(f"Бутылка {target!r} уже существует. Удалите её или смените версию.")
+
+    step(f"Клонирую {TEMPLATE!r} -> {target!r}")
+    shutil.copytree(prefix_of(TEMPLATE), prefix_of(target), symlinks=True)
+    cfg = os.path.join(prefix_of(target), "bottle.yml")
+    with open(cfg, encoding="utf-8") as f:
+        text = f.read()
+    text = re.sub(r"^Name: .*$", f"Name: {target}", text, flags=re.M)
+    text = re.sub(r"^Path: .*$", f"Path: {target}", text, flags=re.M)
+    with open(cfg, "w", encoding="utf-8") as f:
+        f.write(text)
+    ok(f"готово: {prefix_of(target)}")
+
+    extract_app(installer, target)
+    make_launcher(target, args.version, template=False)
+
+    print("\nГотово. Запуск:")
+    print(f"  flatpak run --command=bottles-cli {BOTTLES_APP} run -b {target} -p iikoOffice")
+
+
+def cmd_list(args) -> None:
+    bottles = list_bottles()
+    if not bottles:
+        print("Бутылок нет.")
+        return
+    for b in bottles:
+        print(f"- {b}  ({'эталон' if b == TEMPLATE else 'версия'})")
+
+
+def verify_installer(path: str) -> None:
+    size = os.path.getsize(path)
+    if size < 100 * 1024 * 1024:
+        die(f"Файл подозрительно мал ({size // (1024*1024)} МБ): {path}\n"
+            "Похоже, это не полный установщик iikoOffice.")
+    if not path.lower().endswith(".exe"):
+        print(f"    предупреждение: файл не .exe — {path}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="iikoOffice в Bottles на Linux",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("bootstrap", help="поставить всё с нуля (эталонная бутылка)")
+    p.add_argument("--version", required=True)
+    p.add_argument("--installer", required=True)
+    p.set_defaults(func=cmd_bootstrap)
+
+    p = sub.add_parser("add", help="добавить ещё одну версию iikoOffice")
+    p.add_argument("--version", required=True)
+    p.add_argument("--installer", required=True)
+    p.set_defaults(func=cmd_add)
+
+    p = sub.add_parser("list", help="показать бутылки")
+    p.set_defaults(func=cmd_list)
+
+    args = parser.parse_args()
+    need_tools()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

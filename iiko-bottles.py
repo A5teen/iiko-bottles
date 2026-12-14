@@ -12,8 +12,8 @@ iikoOffice в Bottles под Linux.
                распаковывает в неё файлы новой версии и создаёт ярлык.
 
 Пример:
-  ./iiko-bottles.py bootstrap --version 9.6 --installer ~/Загрузки/iiko_9.6.7053.0_RMS_BackOffice.exe
-  ./iiko-bottles.py add       --version 9.5 --installer ~/Загрузки/iiko_9.5.9053.0_RMS_BackOffice.exe
+  ./iiko-bottles.py bootstrap     # установщик берётся из Загрузок/Downloads
+  ./iiko-bottles.py add           # добавить версию из свежего установщика
   ./iiko-bottles.py list
 
 Установщики iikoOffice в репозиторий не входят: их нужно скачать самому
@@ -132,6 +132,60 @@ def full_version(version: str, installer: str) -> str:
     while len(parts) > 2 and parts[-1] == "0":
         parts.pop()
     return ".".join(parts)
+
+
+def download_dirs() -> list[str]:
+    """Папка загрузок независимо от локали: ~/Загрузки, ~/Downloads и XDG."""
+    dirs = []
+    if shutil.which("xdg-user-dir"):
+        out = run(["xdg-user-dir", "DOWNLOAD"]).stdout.strip()
+        if out and os.path.isdir(out):
+            dirs.append(out)
+    for name in ("Загрузки", "Downloads"):
+        p = os.path.expanduser(f"~/{name}")
+        if os.path.isdir(p) and p not in dirs:
+            dirs.append(p)
+    return dirs
+
+
+def find_installer(explicit: str | None) -> str:
+    """Путь к установщику: из --installer либо самый свежий в Загрузках."""
+    if explicit:
+        p = os.path.expanduser(explicit)
+        if os.path.isfile(p):
+            return p
+        for d in download_dirs():
+            cand = os.path.join(d, os.path.basename(p))
+            if os.path.isfile(cand):
+                return cand
+        die(f"Установщик не найден: {explicit}")
+
+    found = []
+    for d in download_dirs():
+        for name in os.listdir(d):
+            if re.match(r"iiko_.*BackOffice.*\.exe$", name, re.I):
+                p = os.path.join(d, name)
+                found.append((os.path.getmtime(p), p))
+    if not found:
+        die("Не нашёл установщик iikoOffice в Загрузках/Downloads.\n"
+            "Положите iiko_<версия>_RMS_BackOffice.exe туда или укажите "
+            "--installer <путь>.")
+    found.sort(reverse=True)
+    chosen = found[0][1]
+    if len(found) > 1:
+        ok(f"в загрузках несколько установщиков, беру самый свежий: "
+           f"{os.path.basename(chosen)}")
+    return chosen
+
+
+def resolve_version(version: str | None, installer: str) -> str:
+    """Версия из --version либо из имени установщика."""
+    if version:
+        return version
+    v = installer_version(installer)
+    if not v:
+        die("Не удалось определить версию из имени файла. Укажите --version.")
+    return v
 
 
 def prefix_of(bottle: str) -> str:
@@ -452,10 +506,10 @@ def cleanup_ndp(bottle: str) -> None:
 # команды
 
 def cmd_bootstrap(args) -> None:
-    installer = os.path.expanduser(args.installer)
-    if not os.path.isfile(installer):
-        die(f"Установщик не найден: {installer}")
+    installer = find_installer(args.installer)
     verify_installer(installer)
+    print(f"    установщик: {installer}")
+    version = resolve_version(args.version, installer)
 
     ensure_bottles()
     if iiko_bottles():
@@ -464,7 +518,7 @@ def cmd_bootstrap(args) -> None:
 
     ensure_space(4 * 1024 ** 3, "новая бутылка с .NET и файлами iikoOffice")
 
-    target = bottle_for(args.version, installer)
+    target = bottle_for(version, installer)
     label = version_of(target)
     create_bottle(target)
     install_dotnet(target)
@@ -479,14 +533,14 @@ def cmd_bootstrap(args) -> None:
 
 
 def cmd_add(args) -> None:
-    installer = os.path.expanduser(args.installer)
-    if not os.path.isfile(installer):
-        die(f"Установщик не найден: {installer}")
+    installer = find_installer(args.installer)
     verify_installer(installer)
+    print(f"    установщик: {installer}")
+    version = resolve_version(args.version, installer)
 
     ensure_bottles()
     source = source_bottle()
-    target = bottle_for(args.version, installer)
+    target = bottle_for(version, installer)
     if os.path.exists(prefix_of(target)):
         die(f"Бутылка {target!r} уже существует. Удалите её: "
             f"iiko-bottles.py remove --bottle {target}")
@@ -581,13 +635,13 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("bootstrap", help="поставить всё с нуля")
-    p.add_argument("--version", required=True)
-    p.add_argument("--installer", required=True)
+    p.add_argument("--version", help="номер версии (по умолчанию — из имени установщика)")
+    p.add_argument("--installer", help="путь к установщику (по умолчанию — свежий в Загрузках)")
     p.set_defaults(func=cmd_bootstrap)
 
     p = sub.add_parser("add", help="добавить ещё одну версию iikoOffice")
-    p.add_argument("--version", required=True)
-    p.add_argument("--installer", required=True)
+    p.add_argument("--version", help="номер версии (по умолчанию — из имени установщика)")
+    p.add_argument("--installer", help="путь к установщику (по умолчанию — свежий в Загрузках)")
     p.set_defaults(func=cmd_add)
 
     p = sub.add_parser("list", help="показать бутылки")

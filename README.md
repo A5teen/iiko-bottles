@@ -9,13 +9,12 @@ CachyOS/Arch, Ubuntu, Debian и т.д.
 ## Что умеет
 
 ```bash
-# 1. Поставить всё с нуля: Bottles, бутылка, .NET 4.8, iikoOffice
-./iiko-bottles.py bootstrap --version 9.6 \
-    --installer ~/Загрузки/iiko_9.6.7053.0_RMS_BackOffice.exe
+# 1. Поставить всё с нуля. Установщик лежит в Загрузках/Downloads —
+#    скрипт найдёт его сам: это делают ~ Загрузки, ~/Downloads и XDG-папка
+./iiko-bottles.py bootstrap
 
 # 2. Добавить ещё одну версию (клонирует готовую бутылку, ~5 минут)
-./iiko-bottles.py add --version 9.5 \
-    --installer ~/Загрузки/iiko_9.5.9053.0_RMS_BackOffice.exe
+./iiko-bottles.py add
 
 # 3. Посмотреть бутылки
 ./iiko-bottles.py list
@@ -23,6 +22,15 @@ CachyOS/Arch, Ubuntu, Debian и т.д.
 # 4. Удалить бутылку и её ярлык (спросит подтверждение)
 ./iiko-bottles.py remove --version 9.5
 ```
+
+Если установщик лежит в другом месте или в загрузках их несколько, укажите явно:
+
+```bash
+./iiko-bottles.py add --installer ~/Downloads/iiko_9.5.9053.0_RMS_BackOffice.exe
+```
+
+По умолчанию берётся самый свежий `iiko_*_RMS_BackOffice*.exe` из папки загрузок,
+версия определяется по его имени. `--version` нужен только чтобы переопределить её.
 
 После этого iikoOffice появляется в меню приложений
 (`iikoOffice 9.6.7053`, `iikoOffice 9.5.9053`).

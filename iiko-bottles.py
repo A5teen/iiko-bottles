@@ -91,6 +91,24 @@ def bottle_name(version: str) -> str:
     return f"iiko{m.group(1)}{m.group(2)}"
 
 
+def installer_version(path: str) -> str | None:
+    """9.5.9053.0 из имени файла iiko_9.5.9053.0_RMS_BackOffice.exe."""
+    m = re.search(r"(\d+\.\d+\.\d+(?:\.\d+)?)", os.path.basename(path))
+    return m.group(1) if m else None
+
+
+def full_version(version: str, installer: str) -> str:
+    """Версия для названия ярлыка: 9.5.9053 вместо просто 9.5."""
+    if version.count(".") >= 2:
+        v = version
+    else:
+        v = installer_version(installer) or version
+    parts = v.split(".")
+    while len(parts) > 2 and parts[-1] == "0":
+        parts.pop()
+    return ".".join(parts)
+
+
 def prefix_of(bottle: str) -> str:
     return os.path.join(BOTTLE_DIR, bottle)
 
@@ -426,7 +444,8 @@ def cmd_bootstrap(args) -> None:
     extract_app(installer, TEMPLATE)
     cleanup_ndp(TEMPLATE)
     add_program_entry(TEMPLATE)
-    make_launcher(TEMPLATE, args.version, template=True)
+    label = full_version(args.version, installer)
+    make_launcher(TEMPLATE, label, template=True)
 
     print("\nГотово. Запуск: iikoOffice ↔ ярлык в меню, либо")
     print(f"  flatpak run --command=bottles-cli {BOTTLES_APP} run -b {TEMPLATE} -p iikoOffice")
@@ -465,7 +484,8 @@ def cmd_add(args) -> None:
     cleanup_ndp(target)
 
     extract_app(installer, target)
-    make_launcher(target, args.version, template=False)
+    label = full_version(args.version, installer)
+    make_launcher(target, label, template=False)
 
     print("\nГотово. Запуск:")
     print(f"  flatpak run --command=bottles-cli {BOTTLES_APP} run -b {target} -p iikoOffice")

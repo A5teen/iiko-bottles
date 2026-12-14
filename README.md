@@ -36,6 +36,10 @@ flatpak run --command=bottles-cli com.usebottles.bottles run -b iiko95 -p iikoOf
 Имя бутылки берётся из версии: `9.6` → `iiko96`, `9.5` → `iiko95`. Эталонная бутылка
 всегда называется `iiko`.
 
+Название ярлыка берётся из полной версии в имени установщика:
+`iiko_9.5.9053.0_RMS_BackOffice.exe` → `iikoOffice 9.5.9053`. Полную версию можно
+передать и явно: `--version 9.5.9053`.
+
 ## Требования
 
 - Linux с Flatpak и доступом к Flathub

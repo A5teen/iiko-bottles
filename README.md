@@ -19,6 +19,9 @@ CachyOS/Arch, Ubuntu, Debian и т.д.
 
 # 3. Посмотреть бутылки
 ./iiko-bottles.py list
+
+# 4. Удалить бутылку и её ярлык (спросит подтверждение)
+./iiko-bottles.py remove --version 9.5
 ```
 
 После этого iikoOffice появляется в меню приложений (`iikoOffice 9.6`, `iikoOffice 9.5`).

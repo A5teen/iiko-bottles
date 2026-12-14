@@ -78,6 +78,10 @@ def need_tools() -> None:
             "  Fedora:  sudo dnf install flatpak 7zip python3 desktop-file-utils\n"
             "  Arch:    sudo pacman -S flatpak 7zip python desktop-file-utils\n"
             "  Debian:  sudo apt install flatpak p7zip-full python3 desktop-file-utils")
+    if not shutil.which("update-desktop-database"):
+        print("    предупреждение: нет update-desktop-database "
+              "(пакет desktop-file-utils) — ярлык создастся, но меню может "
+              "увидеть его не сразу")
 
 
 def bottle_name(version: str) -> str:
@@ -337,11 +341,15 @@ def add_program_entry(bottle: str) -> None:
     ok("добавлена")
 
 
+def launcher_path(bottle: str) -> str:
+    slug = "iiko-office.desktop" if bottle == TEMPLATE else f"iiko-office-{bottle[4:]}.desktop"
+    return os.path.join(LAUNCHERS, slug)
+
+
 def make_launcher(bottle: str, version: str, template: bool) -> str:
     step("Создаю ярлык в меню")
     os.makedirs(LAUNCHERS, exist_ok=True)
-    slug = "iiko-office.desktop" if template else f"iiko-office-{bottle[4:]}.desktop"
-    path = os.path.join(LAUNCHERS, slug)
+    path = launcher_path(bottle)
     with open(path, "w", encoding="utf-8") as f:
         f.write(
             "[Desktop Entry]\n"
@@ -360,6 +368,44 @@ def make_launcher(bottle: str, version: str, template: bool) -> str:
     return path
 
 
+def dir_size(path: str) -> int:
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            fp = os.path.join(root, f)
+            try:
+                total += os.path.getsize(fp)
+            except OSError:
+                pass
+    return total
+
+
+def ensure_space(need_bytes: int, what: str) -> None:
+    free = shutil.disk_usage(os.path.expanduser("~")).free
+    if free < need_bytes:
+        die(f"Мало места на диске: нужно ещё ~{need_bytes // (1024**3)} ГБ "
+            f"({what}), свободно {free // (1024**3)} ГБ.")
+
+
+def bottle_is_running(bottle: str) -> bool:
+    ps = run(["ps", "-eo", "args"]).stdout
+    needle = f"/bottles/{bottle}/"
+    return any(needle in line and "wine" in line.lower() for line in ps.splitlines())
+
+
+def ensure_not_running(bottle: str) -> None:
+    if bottle_is_running(bottle):
+        die(f"Бутылка {bottle!r} запущена. Нажмите Stop в Bottles и повторите.")
+
+
+def cleanup_ndp(bottle: str) -> None:
+    p = os.path.join(prefix_of(bottle), "drive_c", "ndp48.exe")
+    try:
+        os.remove(p)
+    except FileNotFoundError:
+        pass
+
+
 # --------------------------------------------------------------------------
 # команды
 
@@ -373,9 +419,12 @@ def cmd_bootstrap(args) -> None:
     if TEMPLATE in list_bottles():
         die(f"Бутылка {TEMPLATE!r} уже есть. Для новой версии используйте команду add.")
 
+    ensure_space(4 * 1024 ** 3, "новая бутылка с .NET и файлами iikoOffice")
+
     create_bottle(TEMPLATE)
     install_dotnet(TEMPLATE)
     extract_app(installer, TEMPLATE)
+    cleanup_ndp(TEMPLATE)
     add_program_entry(TEMPLATE)
     make_launcher(TEMPLATE, args.version, template=True)
 
@@ -397,7 +446,11 @@ def cmd_add(args) -> None:
 
     target = bottle_name(args.version)
     if os.path.exists(prefix_of(target)):
-        die(f"Бутылка {target!r} уже существует. Удалите её или смените версию.")
+        die(f"Бутылка {target!r} уже существует. Удалите её: "
+            f"iiko-bottles.py remove --version {args.version}")
+
+    ensure_not_running(TEMPLATE)
+    ensure_space(dir_size(prefix_of(TEMPLATE)) + 512 * 1024 ** 2, "копия бутылки")
 
     step(f"Клонирую {TEMPLATE!r} -> {target!r}")
     shutil.copytree(prefix_of(TEMPLATE), prefix_of(target), symlinks=True)
@@ -409,6 +462,7 @@ def cmd_add(args) -> None:
     with open(cfg, "w", encoding="utf-8") as f:
         f.write(text)
     ok(f"готово: {prefix_of(target)}")
+    cleanup_ndp(target)
 
     extract_app(installer, target)
     make_launcher(target, args.version, template=False)
@@ -426,11 +480,41 @@ def cmd_list(args) -> None:
         print(f"- {b}  ({'эталон' if b == TEMPLATE else 'версия'})")
 
 
+def cmd_remove(args) -> None:
+    target = args.bottle or bottle_name(args.version)
+    if target not in list_bottles():
+        die(f"Бутылки {target!r} нет. Список: iiko-bottles.py list")
+    ensure_not_running(target)
+
+    if target == TEMPLATE:
+        print(f"\n    Внимание: {target!r} — эталонная бутылка. После удаления "
+              "команда add работать не будет, пока не сделаете bootstrap заново.")
+
+    if not args.yes:
+        ans = input(f"Удалить бутылку {target!r} ({prefix_of(target)}) и её ярлык? [y/N] ")
+        if ans.strip().lower() not in ("y", "yes", "д", "да"):
+            print("Отменено.")
+            return
+
+    shutil.rmtree(prefix_of(target))
+    ok(f"бутылка удалена: {prefix_of(target)}")
+
+    desktop = launcher_path(target)
+    if os.path.exists(desktop):
+        os.remove(desktop)
+        run(["update-desktop-database", LAUNCHERS])
+        ok(f"ярлык удалён: {desktop}")
+
+
 def verify_installer(path: str) -> None:
     size = os.path.getsize(path)
     if size < 100 * 1024 * 1024:
         die(f"Файл подозрительно мал ({size // (1024*1024)} МБ): {path}\n"
             "Похоже, это не полный установщик iikoOffice.")
+    with open(path, "rb") as f:
+        magic = f.read(2)
+    if magic != b"MZ":
+        die(f"Это не Windows-исполняемый файл (нет сигнатуры MZ): {path}")
     if not path.lower().endswith(".exe"):
         print(f"    предупреждение: файл не .exe — {path}")
 
@@ -453,6 +537,13 @@ def main() -> None:
 
     p = sub.add_parser("list", help="показать бутылки")
     p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("remove", help="удалить бутылку и её ярлык")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--version", help="версия, например 9.5")
+    g.add_argument("--bottle", help="имя бутылки, например iiko95")
+    p.add_argument("--yes", "-y", action="store_true", help="без подтверждения")
+    p.set_defaults(func=cmd_remove)
 
     args = parser.parse_args()
     need_tools()

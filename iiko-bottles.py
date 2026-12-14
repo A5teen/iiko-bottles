@@ -148,6 +148,18 @@ def download_dirs() -> list[str]:
     return dirs
 
 
+def scan_installers() -> list[str]:
+    """Установщики iikoOffice из загрузок, самый свежий первым."""
+    found = []
+    for d in download_dirs():
+        for name in os.listdir(d):
+            if re.match(r"iiko_.*BackOffice.*\.exe$", name, re.I):
+                p = os.path.join(d, name)
+                found.append((os.path.getmtime(p), p))
+    found.sort(reverse=True)
+    return [p for _, p in found]
+
+
 def find_installer(explicit: str | None) -> str:
     """Путь к установщику: из --installer либо самый свежий в Загрузках."""
     if explicit:
@@ -160,18 +172,12 @@ def find_installer(explicit: str | None) -> str:
                 return cand
         die(f"Установщик не найден: {explicit}")
 
-    found = []
-    for d in download_dirs():
-        for name in os.listdir(d):
-            if re.match(r"iiko_.*BackOffice.*\.exe$", name, re.I):
-                p = os.path.join(d, name)
-                found.append((os.path.getmtime(p), p))
+    found = scan_installers()
     if not found:
         die("Не нашёл установщик iikoOffice в Загрузках/Downloads.\n"
             "Положите iiko_<версия>_RMS_BackOffice.exe туда или укажите "
             "--installer <путь>.")
-    found.sort(reverse=True)
-    chosen = found[0][1]
+    chosen = found[0]
     if len(found) > 1:
         ok(f"в загрузках несколько установщиков, беру самый свежий: "
            f"{os.path.basename(chosen)}")
@@ -615,6 +621,77 @@ def cmd_remove(args) -> None:
             ok(f"старый ярлык удалён: {old}")
 
 
+def pick_installer(installers: list[str]) -> str | None:
+    print("\nУстановщики в загрузках:")
+    for i, p in enumerate(installers, 1):
+        v = installer_version(p) or "?"
+        print(f"  {i}) {os.path.basename(p)}   [версия {v}]")
+    ans = input(f"Какой использовать? [1] (Enter — 1): ").strip() or "1"
+    if not ans.isdigit() or not 1 <= int(ans) <= len(installers):
+        print("    нет такого номера")
+        return None
+    return installers[int(ans) - 1]
+
+
+def cmd_menu(args) -> None:
+    print("\niikoOffice в Bottles — меню")
+    while True:
+        bottles = iiko_bottles()
+        installers = scan_installers()
+        print("\nБутылки:", ", ".join(bottles) if bottles else "нет")
+        print("Установщики в загрузках:", len(installers) or "нет")
+        print("\n  1) Установить с нуля")
+        print("  2) Добавить версию (клонировать готовую бутылку)")
+        print("  3) Удалить бутылку")
+        print("  0) Выход")
+        ans = input("Выбор: ").strip()
+
+        if ans == "0" or ans.lower() in ("q", "exit", "выход"):
+            return
+        if ans == "3":
+            if not bottles:
+                print("    бутылок нет")
+                continue
+            for i, b in enumerate(bottles, 1):
+                print(f"  {i}) {b}")
+            sel = input(f"Какую удалить? [1]: ").strip() or "1"
+            if sel.isdigit() and 1 <= int(sel) <= len(bottles):
+                try:
+                    cmd_remove(argparse.Namespace(
+                        bottle=bottles[int(sel) - 1], version=None, yes=False))
+                except SystemExit:
+                    pass
+            continue
+
+        if ans not in ("1", "2"):
+            print("    непонятный выбор")
+            continue
+
+        if ans == "1" and bottles:
+            print("    Бутылки уже есть: " + ", ".join(bottles) +
+                  ".\n    Установка с нуля невозможна — используйте пункт 2 "
+                  "(или сначала удалите бутылку пунктом 3).")
+            continue
+
+        if not installers:
+            print("    В загрузках нет установщиков iikoOffice.\n"
+                  "    Положите iiko_<версия>_RMS_BackOffice.exe в Загрузки/Downloads.")
+            continue
+
+        chosen = pick_installer(installers)
+        if not chosen:
+            continue
+
+        try:
+            if ans == "1":
+                cmd_bootstrap(argparse.Namespace(installer=chosen, version=None))
+            else:
+                cmd_add(argparse.Namespace(installer=chosen, version=None))
+        except SystemExit:
+            pass
+        input("\nНажмите Enter, чтобы вернуться в меню...")
+
+
 def verify_installer(path: str) -> None:
     size = os.path.getsize(path)
     if size < 100 * 1024 * 1024:
@@ -632,7 +709,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="iikoOffice в Bottles на Linux",
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub = parser.add_subparsers(dest="cmd")
+
+    p = sub.add_parser("menu", help="интерактивное меню (по умолчанию)")
+    p.set_defaults(func=cmd_menu)
 
     p = sub.add_parser("bootstrap", help="поставить всё с нуля")
     p.add_argument("--version", help="номер версии (по умолчанию — из имени установщика)")
@@ -656,7 +736,10 @@ def main() -> None:
 
     args = parser.parse_args()
     need_tools()
-    args.func(args)
+    if not args.cmd:
+        cmd_menu(args)
+    else:
+        args.func(args)
 
 
 if __name__ == "__main__":
